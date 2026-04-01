@@ -3,6 +3,8 @@ from fastapi.responses import JSONResponse
 from app.services.data_loader import load_all
 from typing import Optional
 import json
+import geopandas as gpd
+from app.services.spatial import assign_stations_to_villages
 
 router = APIRouter()
 
@@ -53,42 +55,10 @@ def get_villages_choropleth(
         (stations["ph"] <= ph_max)
     ].copy()
 
-    vill = villages.copy()
-    vill = vill.to_crs("EPSG:4326")
-    filtered_gdf = filtered.copy()
+    vill = assign_stations_to_villages(villages, filtered)
 
-    # spatial join — find which village each station belongs to
-    try:
-        joined = gpd.sjoin(
-            filtered_gdf[["ph","geometry"]],
-            vill[["geometry"]].reset_index().rename(columns={"index":"vill_idx"}),
-            how="left",
-            predicate="within"
-        )
-
-        # group by village index
-        village_stats = (
-            joined.groupby("vill_idx")["ph"]
-            .agg(avg_ph="mean", station_count="count")
-            .reset_index()
-        )
-
-        vill = vill.reset_index()
-        vill = vill.rename(columns={"index":"vill_idx"})
-        vill = vill.merge(village_stats, on="vill_idx", how="left")
-
-    except Exception as e:
-        print(f"Choropleth join error: {e}")
-        vill["avg_ph"]        = float("nan")
-        vill["station_count"] = 0
-
-    vill["avg_ph"]        = vill["avg_ph"].fillna(-1).round(2)
-    vill["station_count"] = vill["station_count"].fillna(0).astype(int)
-    vill["category"]      = vill["avg_ph"].apply(
-        lambda x: "None" if x < 0
-        else "Acidic"   if x < 6.5
-        else "Safe"     if x <= 8.5
-        else "Alkaline"
-    )
+    matched = (vill["avg_ph"] > 0).sum()
+    print(f"Choropleth: {matched}/{len(vill)} villages matched")
 
     return JSONResponse(content=json.loads(vill.to_json()))
+    # return JSONResponse(content=json.loads(vill.to_json()))
