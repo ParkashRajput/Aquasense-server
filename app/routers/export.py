@@ -1,55 +1,51 @@
 from fastapi import APIRouter, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from app.services.data_loader import load_all
 from typing import Optional
 import io
+import json
 
 router = APIRouter()
 
+ALL_COLS = [
+    "id","state","district","location","year","lat","lon",
+    "ph","ec","co3","hco3","cl","fluoride","so4","no3","po4",
+    "hardness","ca","mg","na","k","fe","arsenic","uranium",
+    "overall_risk",
+]
+
+
 @router.get("/export/csv")
 def export_csv(
-    ph_min:     float         = Query(0,  ge=0, le=14),
-    ph_max:     float         = Query(14, ge=0, le=14),
-    categories: Optional[str] = Query(None),
+    district: Optional[str] = Query(None),
+    metric:   Optional[str] = Query(None),
 ):
     _, _, stations = load_all()
+    filtered = stations.copy()
+    if district:
+        filtered = filtered[filtered["district"].str.lower() == district.lower()]
 
-    filtered = stations[
-        (stations["ph"] >= ph_min) &
-        (stations["ph"] <= ph_max)
-    ].copy()
+    cols = [c for c in ALL_COLS if c in filtered.columns]
+    csv  = filtered[cols].to_csv(index=False)
 
-    if categories:
-        cat_list = [c.strip() for c in categories.split(",")]
-        filtered = filtered[filtered["category"].isin(cat_list)]
-
-    csv_data = filtered[["id","location","ph","category","lat","lon"]]\
-        .to_csv(index=False)
-
+    fname = f"haryana_wq{'_' + district if district else ''}{'_' + metric if metric else ''}.csv"
     return StreamingResponse(
-        io.StringIO(csv_data),
+        io.StringIO(csv),
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=hisar_water_quality.csv"}
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
     )
-    
+
+
 @router.get("/export/geojson")
 def export_geojson(
-    ph_min:     float         = Query(0,  ge=0, le=14),
-    ph_max:     float         = Query(14, ge=0, le=14),
-    categories: Optional[str] = Query(None),
+    district: Optional[str] = Query(None),
 ):
     _, _, stations = load_all()
-    filtered = stations[
-        (stations["ph"] >= ph_min) &
-        (stations["ph"] <= ph_max)
-    ].copy()
-    if categories:
-        cat_list = [c.strip() for c in categories.split(",")]
-        filtered = filtered[filtered["category"].isin(cat_list)]
+    filtered = stations.copy()
+    if district:
+        filtered = filtered[filtered["district"].str.lower() == district.lower()]
 
     return JSONResponse(
-        content=json.loads(
-            filtered[["id","location","ph","category","lat","lon","geometry"]].to_json()
-        ),
-        headers={"Content-Disposition": "attachment; filename=hisar_stations.geojson"}
+        content=json.loads(filtered.to_json()),
+        headers={"Content-Disposition": "attachment; filename=haryana_stations.geojson"},
     )

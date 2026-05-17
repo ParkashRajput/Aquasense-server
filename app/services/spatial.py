@@ -1,85 +1,79 @@
 import numpy as np
 import geopandas as gpd
-from sklearn.cluster import DBSCAN
-import alphashape
-
-def compute_clusters(stations: gpd.GeoDataFrame) -> list[dict]:
-    if stations.empty or len(stations) < 3:
-        return []
-
-    coords = stations[["lat", "lon"]].values
-    labels = DBSCAN(eps=0.02, min_samples=3).fit(coords).labels_
-    stations = stations.copy()
-    stations["cluster"] = labels
-
-    results = []
-    for cluster_id in set(labels):
-        if cluster_id == -1:
-            continue
-
-        cluster_pts = stations[stations["cluster"] == cluster_id]
-        coords_list = [(row["lon"], row["lat"]) for _, row in cluster_pts.iterrows()]
-
-        if len(coords_list) < 3:
-            continue
-
-        shape    = alphashape.alphashape(coords_list, 0.5)
-        avg_ph   = float(cluster_pts["ph"].mean())
-        category = "Acidic" if avg_ph < 6.5 else "Safe" if avg_ph <= 8.5 else "Alkaline"
-
-        results.append({
-            "cluster_id":    int(cluster_id),
-            "station_count": len(cluster_pts),
-            "avg_ph":        round(avg_ph, 2),
-            "category":      category,
-            "geometry":      shape,
-        })
-
-    return results
-
 from scipy.spatial import cKDTree
-import numpy as np
+from app.services.data_loader import classify_metric, STANDARDS
 
-def assign_stations_to_villages(villages, stations):
+
+def compute_district_choropleth(districts: gpd.GeoDataFrame, stations: gpd.GeoDataFrame, metric: str) -> gpd.GeoDataFrame:
     """
-    Assigns each village the pH of its nearest station
-    using a KD-Tree — works even when spatial join fails.
+    Assigns each district the average value of `metric`
+    from stations spatially joined within it.
+    Falls back to centroid nearest-station if join yields < 30% match.
     """
-    if stations.empty or villages.empty:
-        return villages
+    vill = districts.copy().reset_index(drop=True)
+    pts  = stations.copy()
 
-    # get village centroids
-    vill = villages.copy().to_crs("EPSG:4326")
-    pts  = stations.copy().to_crs("EPSG:4326")
+    if metric not in pts.columns:
+        vill["avg_val"]      = -1
+        vill["station_count"]= 0
+        vill["category"]     = "None"
+        return vill
 
-    vill_coords = np.array([[g.centroid.x, g.centroid.y] for g in vill.geometry])
-    stat_coords = np.array([[g.x, g.y] for g in pts.geometry])
-    stat_ph     = pts["ph"].values
+    pts = pts[pts[metric].notna()].copy()
 
-    # build KD-Tree on station coords
-    tree = cKDTree(stat_coords)
+    try:
+        joined = gpd.sjoin(
+            pts[[metric, "geometry"]],
+            vill[["geometry"]].reset_index().rename(columns={"index": "dist_idx"}),
+            how="left",
+            predicate="within"
+        )
+        matched = joined["dist_idx"].notna().sum()
 
-    # find nearest station for each village (max 0.15 degrees ~15km)
-    dists, idxs = tree.query(vill_coords, k=1, distance_upper_bound=0.15)
+        if matched < len(pts) * 0.3:
+            raise ValueError("Too few matches, using KDTree fallback")
 
-    avg_phs     = []
-    stat_counts = []
+        dist_stats = (
+            joined.dropna(subset=["dist_idx"])
+            .groupby("dist_idx")[metric]
+            .agg(avg_val="mean", station_count="count")
+            .reset_index()
+        )
+        dist_stats["dist_idx"] = dist_stats["dist_idx"].astype(int)
+        vill["dist_idx"] = vill.index
+        vill = vill.merge(dist_stats, on="dist_idx", how="left")
 
-    for dist, idx in zip(dists, idxs):
-        if dist == float("inf"):
-            avg_phs.append(-1)
-            stat_counts.append(0)
-        else:
-            avg_phs.append(round(float(stat_ph[idx]), 2))
-            stat_counts.append(1)
+    except Exception:
+        # KDTree fallback — nearest station to district centroid
+        centroids    = np.array([[g.centroid.x, g.centroid.y] for g in vill.geometry])
+        stat_coords  = np.array([[g.x, g.y] for g in pts.geometry])
+        stat_vals    = pts[metric].values
 
-    vill["avg_ph"]        = avg_phs
-    vill["station_count"] = stat_counts
-    vill["category"]      = vill["avg_ph"].apply(
-        lambda x: "None" if x < 0
-        else "Acidic"     if x < 6.5
-        else "Safe"       if x <= 8.5
-        else "Alkaline"
+        tree = cKDTree(stat_coords)
+        dists, idxs = tree.query(centroids, k=min(5, len(pts)))
+
+        avg_vals    = []
+        stat_counts = []
+
+        for d_row, i_row in zip(dists, idxs):
+            if isinstance(i_row, np.integer):
+                i_row = [i_row]
+                d_row = [d_row]
+            valid = [(d, i) for d, i in zip(d_row, i_row) if d < 0.5 and i < len(stat_vals)]
+            if valid:
+                avg_vals.append(round(float(np.mean([stat_vals[i] for _, i in valid])), 2))
+                stat_counts.append(len(valid))
+            else:
+                avg_vals.append(-1)
+                stat_counts.append(0)
+
+        vill["avg_val"]       = avg_vals
+        vill["station_count"] = stat_counts
+
+    vill["avg_val"]       = vill["avg_val"].fillna(-1).round(2)
+    vill["station_count"] = vill["station_count"].fillna(0).astype(int)
+    vill["category"]      = vill["avg_val"].apply(
+        lambda x: "None" if x < 0 else classify_metric(metric, x)
     )
 
     return vill

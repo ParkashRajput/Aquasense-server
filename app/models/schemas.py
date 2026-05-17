@@ -1,21 +1,42 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Dict, Any
 
-class StationProperties(BaseModel):
-    id:        int
-    location:  str
-    ph:        float
-    category:  str
-    lat:       float
-    lon:       float
+class MetricStandard(BaseModel):
+    min:      Optional[float]
+    max:      Optional[float]
+    unit:     str
+    label:    str
+    standard: str
 
 class StatsResponse(BaseModel):
-    total:           int
-    avg_ph:          float
-    safe_count:      int
-    acidic_count:    int
-    alkaline_count:  int
-    risk_count:      int
-    compliance_pct:  float
-    ph_min:          float
-    ph_max:          float
+    total:         int
+    districts:     int
+    safe_count:    int
+    warning_count: int
+    danger_count:  int
+    safe_pct:      float
+    avg_ph:        float
+    avg_fluoride:  float
+    avg_no3:       float
+    avg_arsenic:   float
+    avg_uranium:   float
+    max_fluoride:  float
+    max_arsenic:   float
+    max_uranium:   float
+    max_no3:       float
+
+class MetricStatsResponse(BaseModel):
+    metric:       str
+    label:        str
+    unit:         str
+    total:        int
+    safe_count:   int
+    warning_count:int
+    danger_count: int
+    safe_pct:     float
+    avg:          float
+    min_val:      float
+    max_val:      float
+    std:          float
+    limit:        Optional[float]
+    standard:     str
